@@ -16,6 +16,8 @@ export type AppModule = {
     group: string
     /** true = only ADMIN can ever access it; never shown in the role matrix */
     adminOnly?: boolean
+    /** true = a permission only (shown in the role matrix), not a sidebar/nav page */
+    navHidden?: boolean
 }
 
 export const MODULES: AppModule[] = [
@@ -23,6 +25,7 @@ export const MODULES: AppModule[] = [
 
     { key: "employees", label: "Employees", href: "/employees", group: "HR MANAGEMENT" },
     { key: "attendance", label: "Attendance", href: "/attendance", group: "HR MANAGEMENT" },
+    { key: "attendance_edit", label: "Edit Punch Times", href: "/attendance", group: "HR MANAGEMENT", navHidden: true },
     { key: "joinings", label: "Worker Joining", href: "/joinings", group: "HR MANAGEMENT" },
     { key: "advances", label: "Advance Salary", href: "/advances", group: "HR MANAGEMENT" },
     { key: "payroll", label: "Payroll", href: "/payroll", group: "HR MANAGEMENT" },
@@ -49,7 +52,7 @@ export const CONFIGURABLE_ROLES = ["MANAGER", "INSPECTION_BOY", "CLIENT"] as con
  * so the app behaves sensibly before anything is configured.
  */
 export const DEFAULT_ROLE_MODULES: Record<string, string[]> = {
-    MANAGER: ["dashboard", "employees", "attendance", "joinings", "advances", "payroll", "inquiries", "stock", "hardware", "profile"],
+    MANAGER: ["dashboard", "employees", "attendance", "attendance_edit", "joinings", "advances", "payroll", "inquiries", "stock", "hardware", "profile"],
     INSPECTION_BOY: ["attendance", "profile"],
     CLIENT: ["profile"],
 }

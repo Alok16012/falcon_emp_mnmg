@@ -8,6 +8,7 @@ import {
     LogIn, LogOut, Search, Download, AlertTriangle, ChevronRight as ChevronRightIcon
 } from "lucide-react"
 import * as XLSX from "xlsx"
+import { resolveInOut, spanHours } from "@/lib/punchTimes"
 
 type Employee = {
     id: string
@@ -55,29 +56,26 @@ const STATUS_COLOR: Record<string, { color: string; bg: string; label: string }>
     WEEKLY_OFF: { color: "#6b7280", bg: "#f3f4f6", label: "Weekly Off" },
 }
 
-// Device logs every punch as an entry, so derive by TIME: first punch = IN,
-// last punch = OUT (only when there are 2+ punches).
-function sortedPunchTimes(rec?: AttRecord): number[] {
-    return (rec?.punchLogs || []).map(p => +new Date(p.punchTime)).filter(t => !isNaN(t)).sort((a, b) => a - b)
-}
+// IN/OUT by TIME from the punch logs (first = IN, latest later = OUT); a
+// manual IN/OUT added in the portal wins for its side. See lib/punchTimes.
 function punchIn(rec?: AttRecord): string {
     if (!rec) return ""
-    const t = sortedPunchTimes(rec)
-    if (t.length) return new Date(t[0]).toISOString()
+    if (rec.punchLogs?.length) return resolveInOut(rec.punchLogs).in?.toISOString() ?? ""
     return rec.checkIn || ""
 }
 function punchOut(rec?: AttRecord): string {
     if (!rec) return ""
-    const t = sortedPunchTimes(rec)
-    if (t.length >= 2) return new Date(t[t.length - 1]).toISOString()
+    if (rec.punchLogs?.length) return resolveInOut(rec.punchLogs).out?.toISOString() ?? ""
     return rec.checkOut || ""
 }
-// Total hours = stored workingHrs, else span (last − first) when 2+ punches
+// Total hours = stored workingHrs, else the IN → OUT span
 function totalHrs(rec?: AttRecord): number {
     if (!rec) return 0
     if (rec.workingHrs) return rec.workingHrs
-    const t = sortedPunchTimes(rec)
-    if (t.length >= 2) return parseFloat(((t[t.length - 1] - t[0]) / 3600000).toFixed(2))
+    if (rec.punchLogs?.length) {
+        const { in: i, out: o } = resolveInOut(rec.punchLogs)
+        return spanHours(i, o)
+    }
     return 0
 }
 // Format decimal hours (e.g. 4.5) as "4 hr 30 min"

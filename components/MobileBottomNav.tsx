@@ -57,7 +57,7 @@ export function MobileBottomNav() {
     const allowed = mounted ? (session?.user?.modules || []) : []
     const canSee = (key: string, adminOnly?: boolean) => role === "ADMIN" || (!adminOnly && allowed.includes(key))
 
-    const visible = MODULES.filter(m => canSee(m.key, m.adminOnly))
+    const visible = MODULES.filter(m => !m.navHidden && canSee(m.key, m.adminOnly))
     const tabs = TAB_PRIORITY
         .map(key => visible.find(m => m.key === key))
         .filter((m): m is (typeof MODULES)[number] => !!m)

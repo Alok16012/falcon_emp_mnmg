@@ -6,6 +6,7 @@
 
 import prisma from "@/lib/prisma"
 import type { AccessControlRecord } from "@/lib/dahua"
+import { resolveInOut, spanHours, isManualPunch } from "@/lib/punchTimes"
 
 // ─── Core: process a single hardware punch record ─────────────────────────────
 
@@ -92,19 +93,18 @@ export async function processHardwareRecord(rec: AccessControlRecord): Promise<b
         },
     })
 
+    // IN/OUT from all of the day's punches; a manual IN/OUT added in the portal
+    // wins over the device for that side (see lib/punchTimes).
     const dayPunches = await prisma.punchLog.findMany({
         where: { attendanceId: attendance.id },
-        orderBy: { punchTime: "asc" },
-        select: { punchTime: true },
+        select: { punchType: true, punchTime: true },
     })
-    const firstPunch = new Date(dayPunches[0].punchTime)
-    const lastPunch = new Date(dayPunches[dayPunches.length - 1].punchTime)
-    const hasOut = dayPunches.length >= 2
-    // Total hours = last punch − first punch (full span). The 37-min lunch is
-    // company-paid so it stays counted, not deducted.
-    const newWorkingHrs = hasOut
-        ? parseFloat(((lastPunch.getTime() - firstPunch.getTime()) / (1000 * 60 * 60)).toFixed(2))
-        : 0
+    const resolved = resolveInOut(dayPunches)
+    const firstPunch = resolved.in ?? punchTime
+    const lastPunch = resolved.out
+    // Total hours = OUT − IN (full span). The 37-min lunch is company-paid so it
+    // stays counted, not deducted.
+    const newWorkingHrs = spanHours(firstPunch, lastPunch)
 
     // Late check: first punch of the day after 09:15
     const SHIFT_H = 9, SHIFT_M = 15
@@ -117,10 +117,11 @@ export async function processHardwareRecord(rec: AccessControlRecord): Promise<b
             lastPunchTime: punchTime,
             workingHrs: newWorkingHrs,
             checkIn: firstPunch,
-            checkOut: hasOut ? lastPunch : null,
+            checkOut: lastPunch,
             status: "PRESENT",
-            markedBy: "HARDWARE",
-            ...(isLate ? {
+            // A manually corrected day keeps its "who edited" note
+            ...(dayPunches.some(isManualPunch) ? {} : { markedBy: "HARDWARE" }),
+            ...(isLate && !dayPunches.some(isManualPunch) ? {
                 remarks: `Late arrival: ${String(firstPunch.getHours()).padStart(2, "0")}:${String(firstPunch.getMinutes()).padStart(2, "0")}`
             } : {})
         },

@@ -58,7 +58,7 @@ export function Sidebar({ onMobileClose }: { onMobileClose?: () => void }) {
     const navigation = groupOrder.map(title => ({
         title,
         links: MODULES
-            .filter(m => m.group === title && canSee(m.key, m.adminOnly))
+            .filter(m => m.group === title && !m.navHidden && canSee(m.key, m.adminOnly))
             .map(m => ({ name: m.label, href: m.href, icon: MODULE_ICONS[m.key] || UserCheck })),
     })).filter(section => section.links.length > 0)
 

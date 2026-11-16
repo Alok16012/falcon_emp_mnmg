@@ -1,13 +1,16 @@
 "use client"
 import { useState, useEffect, useCallback, Fragment } from "react"
 import { useParams, useRouter } from "next/navigation"
+import { useSession } from "next-auth/react"
 import { format } from "date-fns"
 import { toast } from "sonner"
 import {
-    ArrowLeft, Download, Calendar, Clock, CheckCircle, XCircle, LogIn, LogOut, ChevronDown
+    ArrowLeft, Download, Calendar, Clock, CheckCircle, XCircle, LogIn, LogOut, ChevronDown, Pencil, Plus, X
 } from "lucide-react"
+import { canAccessModule } from "@/lib/modules"
+import { resolveInOut, spanHours, MANUAL_IN, MANUAL_OUT } from "@/lib/punchTimes"
 
-type PunchLog = { punchNumber: number; punchType: "IN" | "OUT"; punchTime: string }
+type PunchLog = { punchNumber: number; punchType: string; punchTime: string }
 type AttRecord = {
     date?: string
     status: string
@@ -31,30 +34,29 @@ const STATUS_COLOR: Record<string, { color: string; bg: string; label: string }>
     WEEKLY_OFF: { color: "#6b7280", bg: "#f3f4f6", label: "Weekly Off" },
 }
 
-// Device logs every punch as an entry → derive by TIME: first punch = IN,
-// last punch = OUT (only when 2+ punches).
-function sortedPunchTimes(rec?: AttRecord): number[] {
-    return (rec?.punchLogs || []).map(p => +new Date(p.punchTime)).filter(t => !isNaN(t)).sort((a, b) => a - b)
-}
+// IN/OUT by TIME from the punch logs (first = IN, latest later = OUT); a
+// manual IN/OUT added from this page wins for its side. See lib/punchTimes.
 function punchIn(rec?: AttRecord): string {
     if (!rec) return ""
-    const t = sortedPunchTimes(rec)
-    if (t.length) return new Date(t[0]).toISOString()
+    if (rec.punchLogs?.length) return resolveInOut(rec.punchLogs).in?.toISOString() ?? ""
     return rec.checkIn || ""
 }
 function punchOut(rec?: AttRecord): string {
     if (!rec) return ""
-    const t = sortedPunchTimes(rec)
-    if (t.length >= 2) return new Date(t[t.length - 1]).toISOString()
+    if (rec.punchLogs?.length) return resolveInOut(rec.punchLogs).out?.toISOString() ?? ""
     return rec.checkOut || ""
 }
 function totalHrs(rec?: AttRecord): number {
     if (!rec) return 0
     if (rec.workingHrs) return rec.workingHrs
-    const t = sortedPunchTimes(rec)
-    if (t.length >= 2) return parseFloat(((t[t.length - 1] - t[0]) / 3600000).toFixed(2))
+    if (rec.punchLogs?.length) {
+        const { in: i, out: o } = resolveInOut(rec.punchLogs)
+        return spanHours(i, o)
+    }
     return 0
 }
+// ISO instant → "HH:mm" in the viewer's (IST) clock, for <input type="time">
+const toTimeInput = (iso: string) => iso ? format(new Date(iso), "HH:mm") : ""
 // Format decimal hours (e.g. 4.5) as "4 hr 30 min"
 function fmtHrsMin(dec: number): string {
     if (!dec || dec <= 0) return "—"
@@ -79,6 +81,37 @@ export default function EmployeeAttendancePage() {
     const [loading, setLoading] = useState(true)
     const [month, setMonth] = useState("ALL") // "ALL" or "YYYY-MM"
     const [expanded, setExpanded] = useState<number | null>(null)
+    const { data: session } = useSession()
+    const canEdit = canAccessModule(session?.user, "attendance_edit")
+    // Manual punch editor: date is fixed when editing a row, free for "Add Punch"
+    // orig* = the times shown when the editor opened; an unchanged machine time is not saved as manual
+    type PunchEdit = { date: string; checkIn: string; checkOut: string; fixedDate: boolean; origIn: string; origOut: string; manualIn: boolean; manualOut: boolean }
+    const [editing, setEditing] = useState<PunchEdit | null>(null)
+    const [savingPunch, setSavingPunch] = useState(false)
+
+    const savePunch = async () => {
+        if (!editing) return
+        if (!editing.date) { toast.error("Date choose karo"); return }
+        if (!editing.checkIn && !editing.checkOut && !editing.fixedDate) { toast.error("Punch In ya Punch Out time daalo"); return }
+        setSavingPunch(true)
+        try {
+            const res = await fetch("/api/attendance/punch", {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    employeeId: id, date: editing.date,
+                    checkIn: editing.checkIn === editing.origIn && !editing.manualIn ? "" : editing.checkIn,
+                    checkOut: editing.checkOut === editing.origOut && !editing.manualOut ? "" : editing.checkOut,
+                }),
+            })
+            if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || "Save failed")
+            toast.success("Punch time save ho gaya")
+            setEditing(null)
+            load()
+        } catch (e) {
+            toast.error(e instanceof Error ? e.message : "Save failed")
+        } finally { setSavingPunch(false) }
+    }
 
     const load = useCallback(async () => {
         setLoading(true)
@@ -143,10 +176,18 @@ export default function EmployeeAttendancePage() {
                     className="flex items-center gap-2 text-[13px] text-[var(--text2)] hover:text-[var(--text)] transition-colors">
                     <ArrowLeft size={16} /> Back to Attendance
                 </button>
+                <div className="flex items-center gap-2">
+                {canEdit && (
+                    <button onClick={() => setEditing({ date: format(new Date(), "yyyy-MM-dd"), checkIn: "", checkOut: "", fixedDate: false, origIn: "", origOut: "", manualIn: false, manualOut: false })}
+                        className="flex items-center gap-2 px-4 py-2 border border-[var(--border)] bg-white text-[var(--text)] rounded-[9px] text-[13px] font-semibold hover:bg-[var(--surface2)] transition-colors">
+                        <Plus size={15} /> Add Punch
+                    </button>
+                )}
                 <button onClick={exportCSV} disabled={filtered.length === 0}
                     className="flex items-center gap-2 px-4 py-2 bg-[var(--accent)] text-white rounded-[9px] text-[13px] font-semibold disabled:opacity-60 hover:bg-[#0847c7] transition-colors">
                     <Download size={15} /> Download Excel
                 </button>
+                </div>
             </div>
 
             {/* Employee card */}
@@ -219,6 +260,7 @@ export default function EmployeeAttendancePage() {
                                 <th className="text-left px-4 py-3 text-[11px] font-semibold text-[var(--text3)] uppercase tracking-[0.5px]">Total Hours</th>
                                 <th className="text-center px-4 py-3 text-[11px] font-semibold text-[var(--text3)] uppercase tracking-[0.5px]">Status</th>
                                 <th className="text-left px-4 py-3 text-[11px] font-semibold text-[var(--text3)] uppercase tracking-[0.5px]">Remarks</th>
+                                {canEdit && <th className="px-2 py-3" />}
                             </tr>
                         </thead>
                         <tbody className="divide-y divide-[var(--border)]">
@@ -262,18 +304,39 @@ export default function EmployeeAttendancePage() {
                                             </span>
                                         </td>
                                         <td className="px-4 py-3 text-[12px] text-[var(--text2)]">{r.remarks || "—"}</td>
+                                        {canEdit && (
+                                            <td className="px-2 py-3 text-right">
+                                                <button title="Punch In / Out edit karo"
+                                                    onClick={e => {
+                                                        e.stopPropagation()
+                                                        if (!r.date) return
+                                                        const logs = r.punchLogs || []
+                                                        setEditing({
+                                                            date: format(new Date(r.date), "yyyy-MM-dd"), fixedDate: true,
+                                                            checkIn: toTimeInput(pin), checkOut: toTimeInput(pout),
+                                                            origIn: toTimeInput(pin), origOut: toTimeInput(pout),
+                                                            manualIn: logs.some(p => p.punchType === MANUAL_IN),
+                                                            manualOut: logs.some(p => p.punchType === MANUAL_OUT),
+                                                        })
+                                                    }}
+                                                    className="p-1.5 rounded-[6px] text-[var(--text3)] hover:text-[var(--accent)] hover:bg-[var(--accent-light)] transition-colors">
+                                                    <Pencil size={14} />
+                                                </button>
+                                            </td>
+                                        )}
                                     </tr>
                                     {isOpen && punches.length > 0 && (
                                         <tr className="bg-slate-50">
-                                            <td colSpan={6} className="px-6 py-2.5">
+                                            <td colSpan={canEdit ? 7 : 6} className="px-6 py-2.5">
                                                 <div className="flex flex-wrap gap-2 items-center">
                                                     <span className="text-[11px] font-semibold text-slate-500 mr-1">All punches:</span>
                                                     {punches.map((p, pi) => {
-                                                        // First punch = IN, last = OUT (when 2+), middle = neutral
-                                                        const isFirst = pi === 0
-                                                        const isLast = pi === punches.length - 1 && punches.length >= 2
-                                                        const label = isFirst ? "🟢 IN" : isLast ? "🔴 OUT" : "⚪ Punch"
-                                                        const cls = isFirst ? "bg-emerald-100 text-emerald-700" : isLast ? "bg-red-100 text-red-600" : "bg-slate-200 text-slate-600"
+                                                        // Highlight the punches used as IN / OUT; manual ones are marked ✏️
+                                                        const t = new Date(p.punchTime).toISOString()
+                                                        const isIn = t === pin, isOut = t === pout && !isIn
+                                                        const manual = p.punchType === MANUAL_IN || p.punchType === MANUAL_OUT
+                                                        const label = `${manual ? "✏️ Manual " : ""}${isIn ? "🟢 IN" : isOut ? "🔴 OUT" : "⚪ Punch"}`
+                                                        const cls = isIn ? "bg-emerald-100 text-emerald-700" : isOut ? "bg-red-100 text-red-600" : "bg-slate-200 text-slate-600"
                                                         return (
                                                             <span key={pi} className={`flex items-center gap-1 px-2 py-0.5 rounded-[6px] text-[11px] font-semibold ${cls}`}>
                                                                 {label} · {fmtTime(p.punchTime)}
@@ -293,13 +356,56 @@ export default function EmployeeAttendancePage() {
                                 <td className="px-4 py-3 text-[12px] font-semibold text-[var(--text3)]">TOTAL</td>
                                 <td colSpan={2}></td>
                                 <td className="px-4 py-3 text-[13px] font-bold text-[var(--accent-text)]">{fmtHrsMin(totals.hours)}</td>
-                                <td colSpan={2}></td>
+                                <td colSpan={canEdit ? 3 : 2}></td>
                             </tr>
                         </tfoot>
                     </table>
                     </div>
                 )}
             </div>
+
+            {/* Manual punch editor */}
+            {editing && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !savingPunch && setEditing(null)}>
+                    <div className="w-full max-w-[380px] bg-white rounded-[14px] p-5 shadow-xl" onClick={e => e.stopPropagation()}>
+                        <div className="flex items-center justify-between mb-4">
+                            <h2 className="text-[16px] font-bold text-[var(--text)]">
+                                {editing.fixedDate ? "Edit Punch" : "Add Punch"}
+                            </h2>
+                            <button onClick={() => setEditing(null)} className="p-1 text-[var(--text3)] hover:text-[var(--text)]"><X size={18} /></button>
+                        </div>
+                        <div className="flex flex-col gap-3">
+                            <label className="flex flex-col gap-1 text-[12px] font-semibold text-[var(--text3)]">
+                                Date
+                                <input type="date" value={editing.date} disabled={editing.fixedDate}
+                                    onChange={e => setEditing({ ...editing, date: e.target.value })}
+                                    className="h-9 px-2 rounded-[8px] border border-[var(--border)] text-[14px] text-[var(--text)] outline-none disabled:bg-[var(--surface2)]" />
+                            </label>
+                            <div className="grid grid-cols-2 gap-3">
+                                <label className="flex flex-col gap-1 text-[12px] font-semibold text-green-700">
+                                    Punch In
+                                    <input type="time" value={editing.checkIn}
+                                        onChange={e => setEditing({ ...editing, checkIn: e.target.value })}
+                                        className="h-9 px-2 rounded-[8px] border border-[var(--border)] text-[14px] text-[var(--text)] outline-none" />
+                                </label>
+                                <label className="flex flex-col gap-1 text-[12px] font-semibold text-red-600">
+                                    Punch Out
+                                    <input type="time" value={editing.checkOut}
+                                        onChange={e => setEditing({ ...editing, checkOut: e.target.value })}
+                                        className="h-9 px-2 rounded-[8px] border border-[var(--border)] text-[14px] text-[var(--text)] outline-none" />
+                                </label>
+                            </div>
+                            <p className="text-[11px] text-[var(--text3)]">
+                                Machine ki punch delete nahi hoti. Khaali chhodo toh machine wala time hi rahega.
+                            </p>
+                            <button onClick={savePunch} disabled={savingPunch}
+                                className="h-10 mt-1 bg-[var(--accent)] text-white rounded-[9px] text-[14px] font-semibold disabled:opacity-60 hover:bg-[#0847c7] transition-colors">
+                                {savingPunch ? "Saving…" : "Save"}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     )
 }

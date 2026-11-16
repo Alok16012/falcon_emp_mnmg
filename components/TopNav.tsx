@@ -9,7 +9,7 @@ import { MODULES } from "@/lib/modules"
 
 // App-style header (Pushpak design): greeting on the dashboard, page title elsewhere.
 const PAGE_LABELS: Record<string, string> = {
-    ...Object.fromEntries(MODULES.map(m => [m.href, m.label])),
+    ...Object.fromEntries(MODULES.filter(m => !m.navHidden).map(m => [m.href, m.label])),
     "/leaves": "Leaves",
     "/expenses": "Expenses",
     "/departments": "Departments",
