@@ -16,6 +16,7 @@ import prisma from "@/lib/prisma"
 import { authOptions } from "@/lib/auth"
 import { canAccessModule } from "@/lib/modules"
 import { MANUAL_IN, MANUAL_OUT, resolveInOut, spanHours } from "@/lib/punchTimes"
+import { refreshSavedPayroll } from "@/lib/payrollRefresh"
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -103,6 +104,9 @@ export async function PUT(req: Request) {
                     : attendance.remarks?.startsWith("Manual punch") ? null : attendance.remarks,
             },
         })
+        // If this month's payroll was already saved / paid, bring its figures
+        // (and next month's carry-forward) in line with the corrected day.
+        await refreshSavedPayroll(employeeId, date)
         return NextResponse.json({ ok: true, attendance: updated })
     } catch (err) {
         console.error("[ATTENDANCE_PUNCH_PUT]", err)

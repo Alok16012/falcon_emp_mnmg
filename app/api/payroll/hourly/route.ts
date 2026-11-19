@@ -3,7 +3,8 @@ import { NextResponse } from "next/server"
 import prisma from "@/lib/prisma"
 import { authOptions } from "@/lib/auth"
 import { canAccessModule } from "@/lib/modules"
-import { calcHourlyPayroll, monthPeriod, SALARY_BASE_DAYS } from "@/lib/hourly-payroll"
+import { calcHourlyPayroll, monthPeriod } from "@/lib/hourly-payroll"
+import { carryForwardOf, payrollFields, periodDateRange } from "@/lib/payrollRefresh"
 
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
 
@@ -34,10 +35,7 @@ export async function POST(req: Request) {
         }
 
         const period = body.from && body.to ? { from: String(body.from), to: String(body.to) } : monthPeriod(year, month)
-        const [fy, fm, fd] = period.from.split("-").map(Number)
-        const [ty, tm, td] = period.to.split("-").map(Number)
-        // Pad a day each side; the lib keeps only records whose IST date is in the period
-        const dateRange = { gte: new Date(Date.UTC(fy, fm - 1, fd - 1)), lt: new Date(Date.UTC(ty, tm - 1, td + 2)) }
+        const dateRange = periodDateRange(period)
 
         const prevMonth = month === 1 ? 12 : month - 1, prevYear = month === 1 ? year - 1 : year
         const [employees, attendances, advances, prevPayrolls] = await Promise.all([
@@ -84,29 +82,7 @@ export async function POST(req: Request) {
                 : null
 
             const data = {
-                basicFull: calc.monthlySalary,                    // full 30-day salary before cuts
-                basicSalary: calc.workPay,                        // Mon–Sat hours × hourly rate
-                allowances: calc.freeSundayPay,                   // free (paid) Sundays
-                overtimePay: r(calc.sundayPay + calc.otPay),      // Sunday double pay + manual OT
-                lwpDays: calc.absentDays + calc.unpaidSundays,    // days cut
-                hra: 0, pfEmployee: 0, pfEmployer: 0, esiEmployee: 0, esiEmployer: 0, tds: 0,
-                grossSalary: calc.gross,
-                advance: calc.advance,
-                otherDeductions: 0,
-                totalDeductions: calc.advance,
-                netSalary: calc.net,
-                paidAmount,
-                workingDays: SALARY_BASE_DAYS,
-                presentDays: calc.daysWorked,
-                overtimeHrs: r(calc.sundayHours + calc.otHrs),
-                overtimeRate: calc.hourlyRate,
-                remarks:
-                    `Hourly ₹${calc.hourlyRate} (₹${calc.monthlySalary} ÷ 30 ÷ ${calc.shiftHours}h) · ` +
-                    `${calc.daysWorked} days / ${calc.workHours}h (−${calc.lateEarlyHrs}h late/early) · ` +
-                    `Absent ${calc.absentDays} · Unpaid Sundays ${calc.unpaidSundays} · ` +
-                    `Sunday worked ${calc.sundaysWorked} (${calc.sundayHours}h ×2) · Free Sundays ${calc.freeSundays}` +
-                    (calc.carryForward ? ` · Carry fwd ₹${calc.carryForward}` : "") +
-                    (paidAmount != null && paidAmount !== calc.net ? ` · Paid ₹${paidAmount} (balance ₹${calc.net - paidAmount} to next month)` : ""),
+                ...payrollFields(calc, paidAmount),
                 status,
                 ...(status === "PAID"
                     ? { paidAt: new Date(), paidBy: session.user.id }
@@ -155,12 +131,4 @@ export async function POST(req: Request) {
         console.error("[PAYROLL_HOURLY_POST]", error)
         return new NextResponse("Internal Error", { status: 500 })
     }
-}
-
-function r(n: number) { return Math.round(n * 100) / 100 }
-
-/** Balance left over from last month: only when it was marked PAID for a different amount. */
-function carryForwardOf(prev?: { status: string; netSalary: number; paidAmount: number | null } | null) {
-    if (!prev || prev.status !== "PAID" || prev.paidAmount == null) return 0
-    return r(prev.netSalary - prev.paidAmount)
 }
