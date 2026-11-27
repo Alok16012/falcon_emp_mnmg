@@ -131,7 +131,10 @@ export type HourlyPayResult = {
 
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
 const ABSENT_STATUS = new Set(["ABSENT", "LEAVE"])
-const PAID_OFF_STATUS = new Set(["HOLIDAY", "WEEK_OFF"])
+const PAID_OFF_STATUS = new Set(["HOLIDAY", "PAID_LEAVE", "WEEK_OFF", "WEEKLY_OFF"])
+const PAID_OFF_REMARK: Record<string, string> = {
+    HOLIDAY: "Holiday (paid)", PAID_LEAVE: "Paid leave", WEEK_OFF: "Week off (paid)", WEEKLY_OFF: "Week off (paid)",
+}
 
 const r2 = (n: number) => Math.round(n * 100) / 100
 
@@ -233,6 +236,7 @@ export function calcHourlyPayroll(
     const lines: DayLine[] = []
     let daysWorked = 0, workHours = 0, lateEarlyHrs = 0, workPay = 0
     let absentDays = 0, halfDays = 0, missingPunchDays = 0
+    let paidOffDays = 0 // Mon–Sat holiday / paid leave — counts toward free Sundays like a day worked
     let sundaysWorked = 0, sundayHours = 0, sundayPay = 0
     let notEmployedDays = 0, upcomingDays = 0
     const absentDates: string[] = []
@@ -304,8 +308,9 @@ export function calcHourlyPayroll(
         // ── Mon–Sat ──
         mondayToSatAvailable++
         if (status != null && PAID_OFF_STATUS.has(status)) {
+            paidOffDays++
             line({ date: key, weekday, isSunday, kind: "HOLIDAY", amount: r2(dailyRate), cut: 0,
-                remark: status === "HOLIDAY" ? "Holiday (paid)" : "Week off (paid)" })
+                remark: PAID_OFF_REMARK[status] ?? "Paid off" })
             continue
         }
         if (isAbsent) {
@@ -357,7 +362,7 @@ export function calcHourlyPayroll(
 
     // ── Free / unpaid Sundays ──
     const allSundays = sundaysBetween(period.from, period.to)
-    const freeSundaysEarned = freeSundaysFor(daysWorked)
+    const freeSundaysEarned = freeSundaysFor(daysWorked + paidOffDays)
     const fullAttendance = mondayToSatAvailable > 0 && absentDays === 0
     const freeSlots = fullAttendance ? openSundays.length : Math.max(0, freeSundaysEarned - sundaysWorked)
     const freeSundays = Math.min(freeSlots, openSundays.length)
@@ -365,7 +370,7 @@ export function calcHourlyPayroll(
         const free = i < freeSundays
         line({ date: key, weekday: "Sun", isSunday: true, kind: free ? "FREE_SUNDAY" : "UNPAID_SUNDAY",
             amount: free ? r2(dailyRate) : 0, cut: free ? 0 : r2(dailyRate),
-            remark: free ? "Sunday (paid)" : `Sunday not paid — only ${freeSundaysEarned} free for ${daysWorked} days worked (1 day cut)` })
+            remark: free ? "Sunday (paid)" : `Sunday not paid — only ${freeSundaysEarned} free for ${daysWorked + paidOffDays} days worked (1 day cut)` })
     })
     const unpaidSundays = openSundays.length - freeSundays
     lines.sort((x, y) => x.date.localeCompare(y.date))

@@ -2,10 +2,10 @@
 import { useState, useEffect, useCallback, Fragment } from "react"
 import { useParams, useRouter } from "next/navigation"
 import { useSession } from "next-auth/react"
-import { format } from "date-fns"
+import { format, endOfMonth } from "date-fns"
 import { toast } from "sonner"
 import {
-    ArrowLeft, Download, Calendar, Clock, CheckCircle, XCircle, LogIn, LogOut, ChevronDown, Pencil, Plus, X
+    ArrowLeft, Download, Calendar, Clock, CheckCircle, XCircle, LogIn, LogOut, ChevronDown, Pencil, Plus, X, CalendarCheck
 } from "lucide-react"
 import { canAccessModule } from "@/lib/modules"
 import { resolveInOut, spanHours, MANUAL_IN, MANUAL_OUT } from "@/lib/punchTimes"
@@ -19,6 +19,7 @@ type AttRecord = {
     workingHrs?: number
     remarks?: string | null
     punchLogs?: PunchLog[]
+    filler?: boolean // a day with no attendance row, shown so it can be marked
 }
 type Employee = {
     id: string; employeeId: string; firstName: string; lastName: string
@@ -31,7 +32,38 @@ const STATUS_COLOR: Record<string, { color: string; bg: string; label: string }>
     ABSENT:     { color: "#dc2626", bg: "#fee2e2", label: "Absent" },
     HALF_DAY:   { color: "#d97706", bg: "#fef3c7", label: "Half Day" },
     HOLIDAY:    { color: "#7c3aed", bg: "#ede9fe", label: "Holiday" },
+    PAID_LEAVE: { color: "#0d9488", bg: "#ccfbf1", label: "Paid Leave" },
     WEEKLY_OFF: { color: "#6b7280", bg: "#f3f4f6", label: "Weekly Off" },
+    NO_PUNCH:   { color: "#dc2626", bg: "#fee2e2", label: "No Punch" },
+    SUNDAY:     { color: "#6b7280", bg: "#f3f4f6", label: "Sunday" },
+}
+
+// Statuses that can be set by hand from "Mark Day"
+const MARK_OPTIONS = [
+    { value: "PAID_LEAVE", label: "Paid Leave", hint: "Paid — no salary cut (e.g. Diwali)" },
+    { value: "HOLIDAY",    label: "Holiday",    hint: "Paid company holiday — no salary cut" },
+    { value: "PRESENT",    label: "Present",    hint: "Full shift paid (no punch times needed)" },
+    { value: "HALF_DAY",   label: "Half Day",   hint: "Half shift paid" },
+    { value: "ABSENT",     label: "Absent",     hint: "1 day cut in payroll" },
+]
+
+const dayKey = (iso: string) => format(new Date(iso), "yyyy-MM-dd")
+/** Every YYYY-MM-DD from `from` to `to` (inclusive). */
+function daysBetween(from: string, to: string): string[] {
+    const out: string[] = []
+    for (let t = Date.parse(`${from}T00:00:00Z`), end = Date.parse(`${to}T00:00:00Z`); t <= end; t += 86_400_000)
+        out.push(new Date(t).toISOString().slice(0, 10))
+    return out
+}
+/** Records plus a filler row for each day with no record, newest first. */
+function withMissingDays(records: AttRecord[], from: string, to: string): AttRecord[] {
+    if (!from || from > to) return records
+    const have = new Set(records.filter(r => r.date).map(r => dayKey(r.date as string)))
+    const fillers: AttRecord[] = daysBetween(from, to).filter(k => !have.has(k)).map(k => ({
+        date: `${k}T00:00:00Z`, filler: true,
+        status: new Date(`${k}T00:00:00Z`).getUTCDay() === 0 ? "SUNDAY" : "NO_PUNCH",
+    }))
+    return [...records, ...fillers].sort((a, b) => +new Date(b.date as string) - +new Date(a.date as string))
 }
 
 // IN/OUT by TIME from the punch logs (first = IN, latest later = OUT); a
@@ -88,6 +120,27 @@ export default function EmployeeAttendancePage() {
     type PunchEdit = { date: string; checkIn: string; checkOut: string; fixedDate: boolean; origIn: string; origOut: string; manualIn: boolean; manualOut: boolean }
     const [editing, setEditing] = useState<PunchEdit | null>(null)
     const [savingPunch, setSavingPunch] = useState(false)
+    // "Mark Day" editor: set a day's status by hand (Paid Leave / Holiday / …)
+    const [marking, setMarking] = useState<{ date: string; status: string; remarks: string } | null>(null)
+    const [savingMark, setSavingMark] = useState(false)
+
+    const saveMark = async () => {
+        if (!marking) return
+        setSavingMark(true)
+        try {
+            const res = await fetch("/api/attendance/status", {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ employeeId: id, date: marking.date, status: marking.status, remarks: marking.remarks }),
+            })
+            if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || "Save failed")
+            toast.success("Day mark ho gaya")
+            setMarking(null)
+            load()
+        } catch (e) {
+            toast.error(e instanceof Error ? e.message : "Save failed")
+        } finally { setSavingMark(false) }
+    }
 
     const savePunch = async () => {
         if (!editing) return
@@ -133,14 +186,21 @@ export default function EmployeeAttendancePage() {
         history.filter(r => r.date).map(r => format(new Date(r.date as string), "yyyy-MM"))
     )).sort().reverse()
 
+    // Show every day (also days with no punch) so a missed day can be marked
+    const today = format(new Date(), "yyyy-MM-dd")
+    const firstRecord = history.filter(r => r.date).map(r => dayKey(r.date as string)).sort()[0] ?? ""
     const filtered = month === "ALL"
-        ? history
-        : history.filter(r => r.date && format(new Date(r.date), "yyyy-MM") === month)
+        ? withMissingDays(history, firstRecord, today)
+        : withMissingDays(
+            history.filter(r => r.date && format(new Date(r.date), "yyyy-MM") === month),
+            `${month}-01`,
+            [format(endOfMonth(new Date(`${month}-01T00:00:00`)), "yyyy-MM-dd"), today].sort()[0],
+        )
 
     const totals = {
-        days: filtered.length,
+        days: filtered.filter(r => !r.filler).length,
         present: filtered.filter(r => r.status === "PRESENT").length,
-        absent: filtered.filter(r => r.status === "ABSENT").length,
+        absent: filtered.filter(r => r.status === "ABSENT" || r.status === "NO_PUNCH").length,
         hours: filtered.reduce((s, r) => s + totalHrs(r), 0),
     }
 
@@ -305,7 +365,20 @@ export default function EmployeeAttendancePage() {
                                         </td>
                                         <td className="px-4 py-3 text-[12px] text-[var(--text2)]">{r.remarks || "—"}</td>
                                         {canEdit && (
-                                            <td className="px-2 py-3 text-right">
+                                            <td className="px-2 py-3 text-right whitespace-nowrap">
+                                                <button title="Mark day — Paid Leave / Holiday / Present"
+                                                    onClick={e => {
+                                                        e.stopPropagation()
+                                                        if (!r.date) return
+                                                        setMarking({
+                                                            date: dayKey(r.date),
+                                                            status: r.filler || !MARK_OPTIONS.some(o => o.value === r.status) ? "PAID_LEAVE" : r.status,
+                                                            remarks: r.filler || r.remarks?.startsWith("Manual punch") ? "" : (r.remarks || ""),
+                                                        })
+                                                    }}
+                                                    className="p-1.5 rounded-[6px] text-[var(--text3)] hover:text-teal-600 hover:bg-teal-50 transition-colors">
+                                                    <CalendarCheck size={14} />
+                                                </button>
                                                 <button title="Punch In / Out edit karo"
                                                     onClick={e => {
                                                         e.stopPropagation()
@@ -363,6 +436,43 @@ export default function EmployeeAttendancePage() {
                     </div>
                 )}
             </div>
+
+            {/* Mark Day editor */}
+            {marking && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !savingMark && setMarking(null)}>
+                    <div className="w-full max-w-[380px] bg-white rounded-[14px] p-5 shadow-xl" onClick={e => e.stopPropagation()}>
+                        <div className="flex items-center justify-between mb-1">
+                            <h2 className="text-[16px] font-bold text-[var(--text)]">Mark Day</h2>
+                            <button onClick={() => setMarking(null)} className="p-1 text-[var(--text3)] hover:text-[var(--text)]"><X size={18} /></button>
+                        </div>
+                        <p className="text-[13px] text-[var(--text3)] mb-4">{format(new Date(`${marking.date}T00:00:00`), "dd MMM yyyy, EEEE")}</p>
+                        <div className="flex flex-col gap-2">
+                            {MARK_OPTIONS.map(o => (
+                                <label key={o.value}
+                                    className={`flex items-start gap-2.5 px-3 py-2 rounded-[9px] border cursor-pointer transition-colors ${marking.status === o.value ? "border-[var(--accent)] bg-[var(--accent-light)]" : "border-[var(--border)] hover:bg-[var(--surface2)]"}`}>
+                                    <input type="radio" name="mark-status" value={o.value} checked={marking.status === o.value}
+                                        onChange={() => setMarking({ ...marking, status: o.value })} className="mt-1" />
+                                    <span>
+                                        <span className="block text-[13px] font-semibold" style={{ color: STATUS_COLOR[o.value]?.color }}>{o.label}</span>
+                                        <span className="block text-[11px] text-[var(--text3)]">{o.hint}</span>
+                                    </span>
+                                </label>
+                            ))}
+                            <label className="flex flex-col gap-1 text-[12px] font-semibold text-[var(--text3)] mt-1">
+                                Remarks
+                                <input type="text" value={marking.remarks} placeholder="e.g. Diwali"
+                                    onChange={e => setMarking({ ...marking, remarks: e.target.value })}
+                                    className="h-9 px-2 rounded-[8px] border border-[var(--border)] text-[14px] text-[var(--text)] outline-none" />
+                            </label>
+                            <p className="text-[11px] text-[var(--text3)]">Punch times nahi badlenge. Payroll is din ko is status ke hisaab se gine ga.</p>
+                            <button onClick={saveMark} disabled={savingMark}
+                                className="h-10 mt-1 bg-[var(--accent)] text-white rounded-[9px] text-[14px] font-semibold disabled:opacity-60 hover:bg-[#0847c7] transition-colors">
+                                {savingMark ? "Saving…" : "Save"}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {/* Manual punch editor */}
             {editing && (

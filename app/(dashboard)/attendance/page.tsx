@@ -53,6 +53,7 @@ const STATUS_COLOR: Record<string, { color: string; bg: string; label: string }>
     ABSENT:     { color: "#dc2626", bg: "#fee2e2", label: "Absent" },
     HALF_DAY:   { color: "#d97706", bg: "#fef3c7", label: "Half Day" },
     HOLIDAY:    { color: "#7c3aed", bg: "#ede9fe", label: "Holiday" },
+    PAID_LEAVE: { color: "#0d9488", bg: "#ccfbf1", label: "Paid Leave" },
     WEEKLY_OFF: { color: "#6b7280", bg: "#f3f4f6", label: "Weekly Off" },
 }
 
@@ -228,7 +229,7 @@ export default function AttendancePage() {
             for (const rec of recs) if (rec.date) byEmpDay.set(`${rec.employeeId}|${Number(rec.date.slice(8, 10))}`, rec)
 
             const daysInMonth = new Date(y, m, 0).getDate()
-            const CODE: Record<string, string> = { PRESENT: "P", ABSENT: "A", HALF_DAY: "HD", HOLIDAY: "H", WEEKLY_OFF: "WO" }
+            const CODE: Record<string, string> = { PRESENT: "P", ABSENT: "A", HALF_DAY: "HD", HOLIDAY: "H", PAID_LEAVE: "PL", WEEKLY_OFF: "WO" }
             const register = filtered.map((e, i) => {
                 const row: Record<string, string | number> = {
                     "#": i + 1, "Employee ID": e.employeeId, "Name": empName(e),
