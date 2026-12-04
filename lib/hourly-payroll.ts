@@ -16,9 +16,12 @@
 //     Lunch is 37 min and company-paid — never cut.
 //     No punch / ABSENT / LEAVE → one day cut. Only an IN punch → one day cut
 //     until the attendance is corrected.
-//  3. Free Sundays depend on days worked in the month:
-//       0–5 → 0 · 6–11 → 1 · 12–17 → 2 · 18–23 → 3 · 24+ → 4   (max 4)
-//     A Sunday that is not free is cut one day. Full attendance → every Sunday paid.
+//  3. Sundays are paid unless the worker was absent a lot: every 5 absent
+//     (Mon–Sat) days cut one Sunday.
+//       0–4 absent → 0 cut · 5–9 → 1 · 10–14 → 2 · 15–19 → 3 · 20+ → 4
+//     So 26 worked of 26 → all Sundays paid; 21 of 26 (5 absent) → 1 Sunday
+//     cut; 3 absent → none cut, even in a month with 5 Sundays.
+//     Paid Leave / Holiday days are not absences.
 //  4. Sunday duty is 9:00 AM – 5:00 PM. Working it fully counts as the FULL
 //     regular shift hours (e.g. 12 h), paid double. Late after 9:07 / leaving
 //     before 5:00 PM is cut.
@@ -31,23 +34,25 @@
 
 export const SALARY_BASE_DAYS = 30
 export const MAX_FREE_SUNDAYS = 4
+export const ABSENTS_PER_SUNDAY_CUT = 5 // every 5 absent days cut one Sunday
 export const SUNDAY_START_MIN = 9 * 60 // 9:00 AM
 export const SUNDAY_END_MIN = 17 * 60  // 5:00 PM
 export const LATE_GRACE_MIN = 7        // in by shift start + 7 min = on time (briefing)
 export const LUNCH_MIN = 37            // company-paid lunch, never cut
 const IST_OFFSET_MIN = 330 // punches are stored as true instants; the site runs on IST
 
-export const FREE_SUNDAY_SLABS = [
-    { from: 0, to: 5, sundays: 0 },
-    { from: 6, to: 11, sundays: 1 },
-    { from: 12, to: 17, sundays: 2 },
-    { from: 18, to: 23, sundays: 3 },
-    { from: 24, to: 31, sundays: 4 },
+/** Absent-day ranges → Sundays cut (for the rules table on the Payroll page). */
+export const SUNDAY_CUT_SLABS = [
+    { from: 0, to: 4, cut: 0 },
+    { from: 5, to: 9, cut: 1 },
+    { from: 10, to: 14, cut: 2 },
+    { from: 15, to: 19, cut: 3 },
+    { from: 20, to: 31, cut: 4 },
 ] as const
 
-/** Free (paid) Sundays earned for the number of Mon–Sat days worked. */
-export function freeSundaysFor(daysWorked: number) {
-    return Math.min(MAX_FREE_SUNDAYS, Math.floor(Math.max(0, daysWorked) / 6))
+/** Sundays cut for the number of Mon–Sat days absent. */
+export function sundaysCutFor(absentDays: number) {
+    return Math.floor(Math.max(0, absentDays) / ABSENTS_PER_SUNDAY_CUT)
 }
 
 export type PayAttendance = {
@@ -108,7 +113,7 @@ export type HourlyPayResult = {
     sundayHours: number
     sundayPay: number
     sundayExtra: number          // Sunday double pay − the day it replaces in the base
-    freeSundaysEarned: number    // from the slab table
+    sundaysCutForAbsence: number // from the absence rule (every 5 absent → 1 Sunday)
     freeSundays: number          // not-worked Sundays that are paid
     freeSundayPay: number
     unpaidSundays: number
@@ -236,7 +241,6 @@ export function calcHourlyPayroll(
     const lines: DayLine[] = []
     let daysWorked = 0, workHours = 0, lateEarlyHrs = 0, workPay = 0
     let absentDays = 0, halfDays = 0, missingPunchDays = 0
-    let paidOffDays = 0 // Mon–Sat holiday / paid leave — counts toward free Sundays like a day worked
     let sundaysWorked = 0, sundayHours = 0, sundayPay = 0
     let notEmployedDays = 0, upcomingDays = 0
     const absentDates: string[] = []
@@ -308,7 +312,6 @@ export function calcHourlyPayroll(
         // ── Mon–Sat ──
         mondayToSatAvailable++
         if (status != null && PAID_OFF_STATUS.has(status)) {
-            paidOffDays++
             line({ date: key, weekday, isSunday, kind: "HOLIDAY", amount: r2(dailyRate), cut: 0,
                 remark: PAID_OFF_REMARK[status] ?? "Paid off" })
             continue
@@ -362,15 +365,14 @@ export function calcHourlyPayroll(
 
     // ── Free / unpaid Sundays ──
     const allSundays = sundaysBetween(period.from, period.to)
-    const freeSundaysEarned = freeSundaysFor(daysWorked + paidOffDays)
-    const fullAttendance = mondayToSatAvailable > 0 && absentDays === 0
-    const freeSlots = fullAttendance ? openSundays.length : Math.max(0, freeSundaysEarned - sundaysWorked)
-    const freeSundays = Math.min(freeSlots, openSundays.length)
+    const sundaysCutForAbsence = sundaysCutFor(absentDays)
+    const freeSundays = Math.max(0, openSundays.length - sundaysCutForAbsence)
+    // The last Sundays of the month are the ones cut
     openSundays.forEach((key, i) => {
         const free = i < freeSundays
         line({ date: key, weekday: "Sun", isSunday: true, kind: free ? "FREE_SUNDAY" : "UNPAID_SUNDAY",
             amount: free ? r2(dailyRate) : 0, cut: free ? 0 : r2(dailyRate),
-            remark: free ? "Sunday (paid)" : `Sunday not paid — only ${freeSundaysEarned} free for ${daysWorked + paidOffDays} days worked (1 day cut)` })
+            remark: free ? "Sunday (paid)" : `Sunday not paid — ${absentDays} days absent (every ${ABSENTS_PER_SUNDAY_CUT} absent cut 1 Sunday)` })
     })
     const unpaidSundays = openSundays.length - freeSundays
     lines.sort((x, y) => x.date.localeCompare(y.date))
@@ -399,7 +401,7 @@ export function calcHourlyPayroll(
         daysWorked, workHours: r2(workHours), lateEarlyHrs: r2(lateEarlyHrs), lateEarlyCut, workPay: r2(workPay),
         absentDays, absentDates, absentCut, halfDays,
         sundaysInPeriod: allSundays.length, sundaysWorked, sundayHours: r2(sundayHours), sundayPay: r2(sundayPay), sundayExtra,
-        freeSundaysEarned, freeSundays, freeSundayPay: r2(freeSundays * dailyRate), unpaidSundays, unpaidSundayCut,
+        sundaysCutForAbsence, freeSundays, freeSundayPay: r2(freeSundays * dailyRate), unpaidSundays, unpaidSundayCut,
         notEmployedDays, upcomingDays, otherCut,
         otHrs, otPay, gross, advance, advances, carryForward, net, missingPunchDays, lines,
     }

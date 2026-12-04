@@ -352,6 +352,26 @@ function EmployeeModal({
             .catch(() => setDepartments([]))
     }, [open])
 
+    // Add a department from the form ("Checking", "Packing" …) and select it
+    const [addingDept, setAddingDept] = useState(false)
+    const addDepartment = async () => {
+        const name = window.prompt("New department name (e.g. Checking, Fitting, Packing)")?.trim()
+        if (!name) return
+        setAddingDept(true)
+        try {
+            const res = await fetch("/api/departments", {
+                method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }),
+            })
+            if (!res.ok) throw new Error(await res.text() || "Could not add department")
+            const d: Department = await res.json()
+            setDepartments(prev => prev.some(x => x.id === d.id) ? prev : [...prev, d].sort((a, b) => a.name.localeCompare(b.name)))
+            setForm(f => ({ ...f, departmentId: d.id }))
+            toast.success(`Department "${d.name}" ready`)
+        } catch (e) {
+            toast.error(e instanceof Error ? e.message : "Could not add department")
+        } finally { setAddingDept(false) }
+    }
+
     const set = (key: keyof ModalForm) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) =>
         setForm(f => ({ ...f, [key]: e.target.value }))
 
@@ -433,6 +453,27 @@ function EmployeeModal({
                                 </div>
                             </button>
                         ))}
+                    </div>
+                    {/* Department + designation — used for department-wise payroll */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
+                        <label className="flex flex-col gap-1">
+                            <span className="text-[11px] font-semibold text-[var(--text3)] uppercase tracking-[0.5px]">Department</span>
+                            <div className="flex gap-1.5">
+                                <select value={form.departmentId} onChange={set("departmentId")} className={inputCls}>
+                                    <option value="">— Select department —</option>
+                                    {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                                </select>
+                                <button type="button" onClick={addDepartment} disabled={addingDept} title="Add new department"
+                                    className="h-9 px-2.5 shrink-0 rounded-[8px] border border-[var(--border)] bg-white text-[12px] font-semibold text-[var(--accent)] hover:bg-[var(--accent-light)] disabled:opacity-60">
+                                    + New
+                                </button>
+                            </div>
+                        </label>
+                        <label className="flex flex-col gap-1">
+                            <span className="text-[11px] font-semibold text-[var(--text3)] uppercase tracking-[0.5px]">Designation</span>
+                            <input value={form.designation} onChange={set("designation")} placeholder="e.g. Checker, Fitter, Runner Maker"
+                                className={inputCls} />
+                        </label>
                     </div>
                 </div>
 
@@ -1458,6 +1499,14 @@ export default function EmployeesPage() {
                     <option value="10">10 Hr (Long Shift)</option>
                     <option value="12">12 Hr (Double Shift)</option>
                 </select>
+                <select
+                    value={deptFilter}
+                    onChange={e => setDeptFilter(e.target.value)}
+                    className="h-11 rounded-[14px] border border-[var(--border)] bg-white px-3 text-[13px] font-medium text-[var(--text2)] outline-none focus:border-[var(--accent)] transition-colors shadow-[0_2px_10px_rgba(80,80,170,0.05)]"
+                >
+                    <option value="">All Departments</option>
+                    {allDepts.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+                </select>
             </div>
 
             {/* Employee Table */}
@@ -1639,8 +1688,10 @@ export default function EmployeesPage() {
                                                             {emp.firstName} {emp.lastName}
                                                         </p>
                                                         <p className="text-[11px] font-mono text-[var(--accent-text)]">{emp.employeeId}</p>
-                                                        {emp.designation && (
-                                                            <p className="text-[11px] text-[var(--text3)]">{emp.designation}</p>
+                                                        {(emp.department?.name || emp.designation) && (
+                                                            <p className="text-[11px] text-[var(--text3)]">
+                                                                {[emp.department?.name, emp.designation].filter(Boolean).join(" · ")}
+                                                            </p>
                                                         )}
                                                     </div>
                                                 </div>

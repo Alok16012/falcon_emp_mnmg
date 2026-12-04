@@ -11,13 +11,14 @@ import {
 import * as XLSX from "xlsx"
 import { cn } from "@/lib/utils"
 import {
-    calcHourlyPayroll, monthPeriod, FREE_SUNDAY_SLABS, SALARY_BASE_DAYS,
+    calcHourlyPayroll, monthPeriod, SUNDAY_CUT_SLABS, SALARY_BASE_DAYS,
     type HourlyPayResult, type PayAttendance, type PayAdvance,
 } from "@/lib/hourly-payroll"
 
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]
 const PAGE_SIZES = [10, 20, 40, 100, 500]
 const RULES_KEY = "payroll.rulesOpen"
+const NO_DEPT = "__none"
 
 function fmt(n: number) { return "₹" + Math.round(n).toLocaleString("en-IN") }
 function fmt2(n: number) { return "₹" + n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }
@@ -25,6 +26,7 @@ function hrs(n: number) { return `${Number(n.toFixed(2))} h` }
 
 type EmpBase = {
     id: string; employeeId: string; name: string; designation: string
+    department: string            // department name, "" when not set
     basicSalary: number; shiftHours: number; shiftStart: string | null; shiftEnd: string | null
     dateOfJoining: string | null; dateOfLeaving: string | null
     att: PayAttendance[]; autoAdvance: number; advances: PayAdvance[]
@@ -67,6 +69,8 @@ export default function PayrollPage() {
     const [pageSize, setPageSize] = useState(20)
     const [page, setPage] = useState(1)
     const [q, setQ] = useState("")
+    // Department filter: "" = all, NO_DEPT = workers without a department
+    const [dept, setDept] = useState("")
     // Selection for bulk action
     const [selected, setSelected] = useState<Set<string>>(new Set())
 
@@ -131,7 +135,8 @@ export default function PayrollPage() {
             const rows: EmpBase[] = empList.filter((e: any) => !isLeft(e) || attByEmp.has(e.id)).map((e: any) => ({
                 id: e.id, employeeId: e.employeeId,
                 name: `${e.firstName} ${e.lastName ?? ""}`.trim(),
-                designation: e.designation ?? "—",
+                designation: e.designation || "—",
+                department: e.department?.name ?? "",
                 basicSalary: parseFloat(e.basicSalary) || 0,
                 shiftHours: parseFloat(e.shiftHours) || 8,
                 shiftStart: e.shiftStart ?? null, shiftEnd: e.shiftEnd ?? null,
@@ -172,6 +177,19 @@ export default function PayrollPage() {
             carryForward: r.carryForward,
         }),
     })), [base, period, advOverride, otOverride])
+
+    // Rows of the chosen department — totals, search, table and Excel follow it
+    const deptRows = dept ? displayRows.filter(r => (r.department || NO_DEPT) === dept) : displayRows
+    // Department-wise totals (for paying one department at a time)
+    const deptSummary = Object.values(displayRows.reduce<Record<string, { key: string; name: string; workers: number; net: number; paid: number; pending: number }>>((acc, r) => {
+        const key = r.department || NO_DEPT
+        const d = acc[key] ??= { key, name: r.department || "No department", workers: 0, net: 0, paid: 0, pending: 0 }
+        d.workers++
+        d.net += r.calc.net
+        if (r.payrollStatus === "PAID") d.paid += r.paidAmount ?? r.calc.net
+        else d.pending += r.calc.net
+        return acc
+    }, {})).sort((a, b) => (a.key === NO_DEPT ? 1 : b.key === NO_DEPT ? -1 : a.name.localeCompare(b.name)))
 
     const savePay = async (ids: string[], newStatus: "PAID" | "DRAFT") => {
         if (!ids.length) return
@@ -220,8 +238,8 @@ export default function PayrollPage() {
     const exportRows = selected.size > 0
         ? displayRows.filter(r => selected.has(r.id))
         : q
-            ? displayRows.filter(r => `${r.name} ${r.employeeId}`.toLowerCase().includes(q.toLowerCase()))
-            : displayRows
+            ? deptRows.filter(r => `${r.name} ${r.employeeId}`.toLowerCase().includes(q.toLowerCase()))
+            : deptRows
     const exportFiltered = exportRows.length !== displayRows.length
 
     // Excel export: summary sheet + day-wise sheet (so every rupee can be traced)
@@ -231,6 +249,7 @@ export default function PayrollPage() {
             "#": i + 1,
             "Employee ID": r.employeeId,
             "Name": r.name,
+            "Department": r.department || "—",
             "Designation": r.designation,
             "Shift": r.calc.shiftLabel || `${r.calc.shiftHours} h`,
             "Shift Hours": r.calc.shiftHours,
@@ -296,7 +315,8 @@ export default function PayrollPage() {
             ws["!cols"] = Object.keys((data as any[])[0] ?? {}).map(k => ({ wch: Math.max(k.length + 2, 12) }))
             XLSX.utils.book_append_sheet(wb, ws, name)
         }
-        XLSX.writeFile(wb, `Payroll_${fileTag}${exportFiltered ? `_${exportRows.length}_employees` : ""}.xlsx`)
+        const deptTag = dept ? `_${(dept === NO_DEPT ? "No_department" : dept).replace(/[^\w-]+/g, "_")}` : ""
+        XLSX.writeFile(wb, `Payroll_${fileTag}${deptTag}${exportFiltered ? `_${exportRows.length}_employees` : ""}.xlsx`)
         toast.success(`Excel downloaded — ${exportRows.length} employee${exportRows.length !== 1 ? "s" : ""}`)
     }
 
@@ -307,20 +327,20 @@ export default function PayrollPage() {
         return <div className="p-8 text-center text-red-500">Access Denied</div>
     }
 
-    const totalHrs    = displayRows.reduce((s, r) => s + r.calc.workHours + r.calc.sundayHours, 0)
-    const totalGross  = displayRows.reduce((s, r) => s + r.calc.gross, 0)
-    const totalAdv    = displayRows.reduce((s, r) => s + r.calc.advance, 0)
-    const totalNet    = displayRows.reduce((s, r) => s + r.calc.net, 0)
-    const totalSunday = displayRows.reduce((s, r) => s + r.calc.sundayPay, 0)
-    const totalAbsCut = displayRows.reduce((s, r) => s + r.calc.absentCut + r.calc.unpaidSundayCut + r.calc.otherCut, 0)
-    const totalLate   = displayRows.reduce((s, r) => s + r.calc.lateEarlyCut, 0)
-    const totalCarry  = displayRows.reduce((s, r) => s + r.calc.carryForward, 0)
-    const paidCount   = displayRows.filter(r => r.payrollStatus === "PAID").length
+    const totalHrs    = deptRows.reduce((s, r) => s + r.calc.workHours + r.calc.sundayHours, 0)
+    const totalGross  = deptRows.reduce((s, r) => s + r.calc.gross, 0)
+    const totalAdv    = deptRows.reduce((s, r) => s + r.calc.advance, 0)
+    const totalNet    = deptRows.reduce((s, r) => s + r.calc.net, 0)
+    const totalSunday = deptRows.reduce((s, r) => s + r.calc.sundayPay, 0)
+    const totalAbsCut = deptRows.reduce((s, r) => s + r.calc.absentCut + r.calc.unpaidSundayCut + r.calc.otherCut, 0)
+    const totalLate   = deptRows.reduce((s, r) => s + r.calc.lateEarlyCut, 0)
+    const totalCarry  = deptRows.reduce((s, r) => s + r.calc.carryForward, 0)
+    const paidCount   = deptRows.filter(r => r.payrollStatus === "PAID").length
 
     // Search + pagination
     const searchedRows = q
-        ? displayRows.filter(r => `${r.name} ${r.employeeId}`.toLowerCase().includes(q.toLowerCase()))
-        : displayRows
+        ? deptRows.filter(r => `${r.name} ${r.employeeId}`.toLowerCase().includes(q.toLowerCase()))
+        : deptRows
     const totalPages = Math.max(1, Math.ceil(searchedRows.length / pageSize))
     const pageRows   = searchedRows.slice((page - 1) * pageSize, page * pageSize)
 
@@ -482,7 +502,7 @@ export default function PayrollPage() {
             {/* Summary Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                 {[
-                    { label: "Paid Hours", value: totalHrs.toFixed(1) + " hrs", sub: `${paidCount}/${displayRows.length} paid`, color: "#2563eb", bg: "#eff5ff", icon: <Clock size={18} /> },
+                    { label: "Paid Hours", value: totalHrs.toFixed(1) + " hrs", sub: `${paidCount}/${deptRows.length} paid`, color: "#2563eb", bg: "#eff5ff", icon: <Clock size={18} /> },
                     { label: "Gross Salary", value: fmt(totalGross), sub: `Absent −${fmt(totalAbsCut)} · Late −${fmt(totalLate)}`, color: "#0b5cff", bg: "#f0f0fd", icon: <IndianRupee size={18} /> },
                     { label: "Advance", value: fmt(totalAdv), sub: "deducted from net", color: "#ea580c", bg: "#fff5eb", icon: <IndianRupee size={18} /> },
                     { label: "Net Payable", value: fmt(totalNet), sub: totalCarry ? `incl. prev. balance ${fmt(totalCarry)}` : "gross − advance", color: "#16a34a", bg: "#eefaf2", icon: <IndianRupee size={18} /> },
@@ -500,11 +520,50 @@ export default function PayrollPage() {
                 ))}
             </div>
 
-            {/* Search */}
-            <div className="relative">
-                <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text3)]" />
-                <input value={q} onChange={e => { setQ(e.target.value); setPage(1) }} placeholder="Search employee by name or ID..."
-                    className="w-full h-11 pl-10 pr-3 rounded-[14px] border border-[var(--border)] text-[13.5px] outline-none focus:border-[var(--accent)] bg-white shadow-[0_2px_10px_rgba(80,80,170,0.05)]" />
+            {/* Department-wise totals — tap one to see / pay only that department */}
+            {deptSummary.some(d => d.key !== NO_DEPT) && (
+                <div className="bg-white border border-[var(--border)] rounded-[16px] overflow-hidden shadow-[0_2px_10px_rgba(80,80,170,0.05)]">
+                    <div className="px-4 py-2.5 text-[12px] font-bold text-[var(--text2)] border-b border-[var(--border)]">Department-wise payment — {periodLabel}</div>
+                    <div className="overflow-x-auto">
+                        <table className="w-full min-w-[520px] text-[12.5px]">
+                            <thead>
+                                <tr className="bg-[var(--surface)] text-[11px] text-[var(--text3)]">
+                                    <th className="px-3 py-2 text-left font-semibold">Department</th>
+                                    <th className="px-3 py-2 text-right font-semibold">Workers</th>
+                                    <th className="px-3 py-2 text-right font-semibold">Net Payable</th>
+                                    <th className="px-3 py-2 text-right font-semibold text-green-700">Paid</th>
+                                    <th className="px-3 py-2 text-right font-semibold text-orange-600">Pending</th>
+                                </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[var(--border)]">
+                                {deptSummary.map(d => (
+                                    <tr key={d.key} onClick={() => { setDept(dept === d.key ? "" : d.key); setPage(1); setSelected(new Set()) }}
+                                        className={cn("cursor-pointer hover:bg-[var(--surface)]", dept === d.key && "bg-[var(--accent-light)]")}>
+                                        <td className={cn("px-3 py-2 font-medium", d.key === NO_DEPT ? "text-[var(--text3)]" : "text-[var(--text)]")}>{d.name}</td>
+                                        <td className="px-3 py-2 text-right">{d.workers}</td>
+                                        <td className="px-3 py-2 text-right font-semibold">{fmt(d.net)}</td>
+                                        <td className="px-3 py-2 text-right text-green-700">{d.paid ? fmt(d.paid) : "—"}</td>
+                                        <td className="px-3 py-2 text-right text-orange-600 font-semibold">{d.pending ? fmt(d.pending) : "—"}</td>
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            )}
+
+            {/* Search + department filter */}
+            <div className="flex flex-col sm:flex-row gap-2">
+                <div className="relative flex-1">
+                    <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text3)]" />
+                    <input value={q} onChange={e => { setQ(e.target.value); setPage(1) }} placeholder="Search employee by name or ID..."
+                        className="w-full h-11 pl-10 pr-3 rounded-[14px] border border-[var(--border)] text-[13.5px] outline-none focus:border-[var(--accent)] bg-white shadow-[0_2px_10px_rgba(80,80,170,0.05)]" />
+                </div>
+                <select value={dept} onChange={e => { setDept(e.target.value); setPage(1); setSelected(new Set()) }}
+                    className="h-11 sm:w-[220px] rounded-[14px] border border-[var(--border)] bg-white px-3 text-[13px] font-medium text-[var(--text2)] outline-none focus:border-[var(--accent)] shadow-[0_2px_10px_rgba(80,80,170,0.05)]">
+                    <option value="">All Departments</option>
+                    {deptSummary.map(d => <option key={d.key} value={d.key}>{d.name} ({d.workers})</option>)}
+                </select>
             </div>
 
             {/* Mobile card list */}
@@ -526,6 +585,7 @@ export default function PayrollPage() {
                                     <p className="text-[11.5px] text-[var(--accent-text)] font-medium mt-0.5 truncate">
                                         {row.employeeId}{c.hourlyRate > 0 && <span className="text-[var(--text3)]"> · ₹{c.hourlyRate}/hr</span>}
                                     </p>
+                                    {row.department && <p className="text-[11px] text-[var(--text3)] truncate">{row.department}{row.designation !== "—" ? ` · ${row.designation}` : ""}</p>}
                                 </div>
                                 {c.hourlyRate > 0 && (
                                     <button onClick={() => setSlipId(row.id)} title="Salary slip"
@@ -617,6 +677,9 @@ export default function PayrollPage() {
                                             <button onClick={() => !noSalary && setSlipId(row.id)} className="text-left">
                                                 <div className="font-medium text-[var(--text)] hover:text-[var(--accent)]">{row.name}</div>
                                                 <div className="text-[10px] text-[var(--text3)]">{row.employeeId} · {c.shiftLabel || `${c.shiftHours} h shift`}</div>
+                                                {(row.department || row.designation !== "—") && (
+                                                    <div className="text-[10px] text-[var(--accent-text)]">{[row.department, row.designation !== "—" ? row.designation : ""].filter(Boolean).join(" · ")}</div>
+                                                )}
                                             </button>
                                         </td>
                                         {noSalary ? (
@@ -779,8 +842,8 @@ function RulesPanel() {
                 <span className="font-mono text-[11px]">Cut = (late + early hrs) × hourly</span></>,
         },
         {
-            n: 3, color: "#0d9488", bg: "#ebfaf6", title: "Sundays (max 4 free)",
-            body: <>Sundays are paid by days worked (table below). A Sunday that is not earned is cut 1 day. Full attendance → every Sunday paid.</>,
+            n: 3, color: "#0d9488", bg: "#ebfaf6", title: "Sundays paid",
+            body: <>Every Sunday is paid. Only <b>every 5 absent days cut 1 Sunday</b> (table below) — 3 absent → no Sunday cut. Paid Leave / Holiday is not absent.</>,
         },
         {
             n: 4, color: "#7c3aed", bg: "#f5f0ff", title: "Sunday duty 9 – 5 = 2×",
@@ -808,14 +871,14 @@ function RulesPanel() {
             <div className="flex flex-col lg:flex-row gap-2.5">
                 <div className="flex-1 border border-[var(--border)] rounded-[12px] overflow-hidden">
                     <div className="bg-[var(--surface)] px-3 py-1.5 text-[11px] font-bold text-[var(--text2)] flex items-center gap-1.5">
-                        <Sun size={12} className="text-teal-600" /> Free Sunday table
+                        <Sun size={12} className="text-teal-600" /> Sunday cut table (days absent)
                     </div>
                     <div className="grid grid-cols-5 text-center text-[11.5px]">
-                        {FREE_SUNDAY_SLABS.map(s => (
-                            <div key={s.sundays} className="px-1 py-2 border-r last:border-r-0 border-[var(--border)]">
-                                <div className="text-[var(--text3)]">{s.sundays === 4 ? "24+ days" : `${s.from}–${s.to} days`}</div>
-                                <div className={cn("font-bold mt-0.5", s.sundays ? "text-teal-600" : "text-red-500")}>
-                                    {s.sundays} Sunday{s.sundays !== 1 ? "s" : ""}
+                        {SUNDAY_CUT_SLABS.map(s => (
+                            <div key={s.cut} className="px-1 py-2 border-r last:border-r-0 border-[var(--border)]">
+                                <div className="text-[var(--text3)]">{s.cut === 4 ? "20+ absent" : `${s.from}–${s.to} absent`}</div>
+                                <div className={cn("font-bold mt-0.5", s.cut ? "text-red-500" : "text-teal-600")}>
+                                    {s.cut ? `${s.cut} Sunday cut` : "No cut"}
                                 </div>
                             </div>
                         ))}
@@ -892,6 +955,7 @@ function SalarySlip({ row, periodLabel, onClose }: { row: EmpPayRow; periodLabel
                         <div className="bg-[var(--surface)] rounded-lg p-3 space-y-1 text-[11.5px]">
                             <Row k="Employee" v={<b>{row.name}</b>} />
                             <Row k="ID" v={<span className="font-mono">{row.employeeId}</span>} />
+                            <Row k="Department" v={row.department || "—"} />
                             <Row k="Designation" v={row.designation} />
                             <Row k="Shift" v={`${c.shiftLabel || "—"} (${c.shiftHours} h)`} />
                         </div>
@@ -952,7 +1016,7 @@ function SalarySlip({ row, periodLabel, onClose }: { row: EmpPayRow; periodLabel
                             {c.lateEarlyCut > 0 && <Row k={`Late / early: ${c.lateEarlyHrs} h × ${fmt2(c.hourlyRate)}`} v={<span className="text-red-600">−{fmt2(c.lateEarlyCut)}</span>} />}
                             {c.halfDays > 0 && <Row k={`Half days: ${c.halfDays} × ½ day`} v={<span className="text-red-600">−{fmt2(c.halfDays * c.dailyRate / 2)}</span>} />}
                             {c.unpaidSundays > 0 && (
-                                <Row k={`Sundays not paid: ${c.unpaidSundays} (only ${c.freeSundaysEarned} free for ${c.daysWorked} days worked)`}
+                                <Row k={`Sundays not paid: ${c.unpaidSundays} (${c.absentDays} days absent — every 5 absent cut 1 Sunday)`}
                                     v={<span className="text-red-600">−{fmt2(c.unpaidSundayCut)}</span>} />
                             )}
                             {c.notEmployedDays > 0 && <Row k={`Before joining / after leaving: ${c.notEmployedDays} day(s)`} v={<span className="text-red-600">−{fmt2(c.notEmployedDays * c.dailyRate)}</span>} />}
