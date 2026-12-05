@@ -5,6 +5,7 @@ import prisma from "@/lib/prisma"
 import bcrypt from "bcryptjs"
 import { Role } from "@prisma/client"
 import { modulesForRole } from "@/lib/modules"
+import { isSessionValid } from "@/lib/sessionPolicy"
 
 export const authOptions: NextAuthOptions = {
     session: {
@@ -81,6 +82,7 @@ export const authOptions: NextAuthOptions = {
             if (user) {
                 token.id = user.id
                 token.role = user.role
+                token.loginAt = Date.now()
             }
             // Always re-fetch role from DB so role changes take effect immediately
             // (without needing re-login)
@@ -93,9 +95,15 @@ export const authOptions: NextAuthOptions = {
                     if (dbUser) {
                         token.role = dbUser.role
                         token.isActive = dbUser.isActive
+                    } else {
+                        token.isActive = false // user deleted
                     }
                 } catch { /* ignore DB errors */ }
             }
+            // Old logins (before SESSIONS_VALID_FROM) and turned-off / deleted
+            // users are logged out: throwing makes NextAuth clear the cookie
+            // and getServerSession return null.
+            if (!isSessionValid(token)) throw new Error("Session expired — please log in again")
             // Resolve which app modules this role can access (ADMIN → all).
             // Re-fetched every time so permission changes apply without re-login.
             try {

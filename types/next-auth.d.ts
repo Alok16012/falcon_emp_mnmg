@@ -22,5 +22,7 @@ declare module "next-auth/jwt" {
         id: string
         role: Role
         modules?: string[]
+        loginAt?: number
+        isActive?: boolean
     }
 }
