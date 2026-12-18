@@ -7,6 +7,7 @@
 import prisma from "@/lib/prisma"
 import type { AccessControlRecord } from "@/lib/dahua"
 import { resolveInOut, spanHours, isManualPunch } from "@/lib/punchTimes"
+import { ensureJoiningDate } from "@/lib/joiningDate"
 
 // ─── Core: process a single hardware punch record ─────────────────────────────
 
@@ -75,6 +76,7 @@ export async function processHardwareRecord(rec: AccessControlRecord): Promise<b
         attendance = await prisma.attendance.create({
             data: { employeeId: employee.id, date: todayStart, status: "PRESENT", punchCount: 0 },
         })
+        await ensureJoiningDate(employee.id) // first day ever → becomes the joining date if blank
     }
 
     const newPunchCount = (attendance.punchCount ?? 0) + 1

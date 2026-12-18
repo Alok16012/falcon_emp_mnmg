@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import prisma from "@/lib/prisma"
+import { ensureJoiningDate } from "@/lib/joiningDate"
 
 // GET: all active employees with photos (for kiosk)
 export async function GET() {
@@ -41,6 +42,7 @@ export async function POST(req: Request) {
             attendance = await prisma.attendance.create({
                 data: { employeeId, date: todayStart, status: "PRESENT", punchCount: 0 },
             })
+            await ensureJoiningDate(employeeId)
         }
 
         const newPunchCount = (attendance.punchCount ?? 0) + 1

@@ -17,6 +17,7 @@ import { authOptions } from "@/lib/auth"
 import { canAccessModule } from "@/lib/modules"
 import { MANUAL_IN, MANUAL_OUT, resolveInOut, spanHours } from "@/lib/punchTimes"
 import { refreshSavedPayroll } from "@/lib/payrollRefresh"
+import { ensureJoiningDate } from "@/lib/joiningDate"
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/
@@ -64,6 +65,7 @@ export async function PUT(req: Request) {
             attendance = await prisma.attendance.create({
                 data: { employeeId, date: new Date(`${date}T00:00:00Z`), status: "PRESENT", punchCount: 0 },
             })
+            await ensureJoiningDate(employeeId)
         }
 
         await prisma.punchLog.deleteMany({
