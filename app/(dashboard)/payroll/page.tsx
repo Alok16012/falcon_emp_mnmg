@@ -916,7 +916,12 @@ function SalarySlip({ row, periodLabel, onClose }: { row: EmpPayRow; periodLabel
                 html, body { background: #fff !important; }
                 .salary-slip-overlay { position: static !important; display: block !important; inset: auto !important; padding: 0 !important; background: none !important; }
                 #salary-slip { position: static !important; width: 100% !important; max-width: none !important; max-height: none !important; overflow: visible !important; box-shadow: none !important; border-radius: 0 !important; }
-                #salary-slip, #salary-slip * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+                /* The office printer is black & white: grey text and tinted rows come
+                   out as faint dots. Print pure black on white, no backgrounds. */
+                #salary-slip, #salary-slip * { color: #000 !important; background: none !important; border-color: #555 !important; }
+                #salary-slip .slip-body { font-weight: 500; }
+                #salary-slip th { font-weight: 700 !important; }
+                #salary-slip .slip-net { border: 2px solid #000 !important; }
                 #salary-slip .overflow-x-auto, #salary-slip .overflow-hidden { overflow: visible !important; }
                 #salary-slip tr, #salary-slip .slip-block { break-inside: avoid; }
                 #salary-slip thead { display: table-header-group; }
